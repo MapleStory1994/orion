@@ -225,6 +225,170 @@ flowchart TB
                                                    └─ 负载均衡 → 上游后端
 ```
 
+## YAML 配置对象关系图
+
+以下为 YAML 配置中各对象的完整层级关系，标注了关键字段和可选性。
+
+```
+Config
+├── runtime                    # 运行时参数（可选，有默认值）
+├── logging                    # 日志配置（可选，有默认值）
+├── access_logging             # 访问日志（可选，默认 null）
+└── (bootstrap | envoy_bootstrap) → Bootstrap  # 主配置（二选一）
+
+Bootstrap
+├── static_resources → StaticResources
+│   ├── listeners → Vec<Listener>
+│   ├── clusters  → Vec<Cluster>
+│   └── secrets   → Vec<Secret>            # TLS 证书（可选）
+├── dynamic_resources → DynamicResources    # xDS 集群（可选）
+├── admin → Admin                          # 管理端口（可选）
+├── node → Node                            # 节点标识（可选）
+├── stats_sinks → Vec<StatsSink>           # 指标导出（可选）
+└── bootstrap_extensions → Vec<BootstrapExtension>  # 启动扩展（可选）
+
+Listener                            # 监听器（入口）
+├── name → String                   # 必填
+├── address → ListenerAddress
+│   ├── Socket("ip:port")           或
+│   └── Internal { buffer_size_kb }
+├── filter_chains → HashMap<FilterChainMatch, FilterChain>
+│   ├── key: FilterChainMatch       # 匹配条件
+│   │   ├── destination_port        # 目标端口
+│   │   ├── destination_prefix_ranges  # 目标 IP 范围
+│   │   ├── server_names            # TLS SNI
+│   │   ├── source_prefix_ranges    # 源 IP
+│   │   ├── source_ports            # 源端口
+│   │   ├── transport_protocol      # "raw_buffer" | "ssl"
+│   │   └── application_protocols   # ["http/1.1", "h2"]
+│   └── value: FilterChain
+│       ├── name
+│       ├── tls_config              # TLS 配置（可选）
+│       ├── rbac                    # 网路级 RBAC（可选）
+│       └── terminal_filter → MainFilter
+│           ├── type: HTTP → HttpConnectionManager  # HTTP 代理
+│           └── type: TCP  → TcpProxy               # TCP 代理
+├── with_tls_inspector → bool
+├── proxy_protocol_config           # 代理协议 v1/v2（可选）
+├── bind_device_options
+├── with_tlv_listener_filter → bool
+└── tlv_listener_filter_config      # TLV 监听器（可选）
+
+HttpConnectionManager               # HTTP 路由核心
+├── codec_type → Auto / HTTP1 / HTTP2
+├── request_timeout                 # 可选
+├── http_filters → Vec<HttpFilter>  # 可选
+│   ├── RBAC                       # 访问控制
+│   ├── RateLimit                  # 限流
+│   ├── ExternalProcessor          # 外部处理（ext_proc）
+│   └── Router（必须最后一个）      # 路由转发
+├── enabled_upgrades                # ["websocket", "connect"]
+├── route_specifier → RouteSpecifier
+│   ├── rds {                      # 动态路由（RDS）
+│   │   ├── route_config_name
+│   │   └── config_source → { config_source_specifier: ADS }
+│   └── routeConfig {              # 内联路由（常用）
+│       ├── name → String
+│       ├── virtual_hosts → Vec<VirtualHost>
+│       │   └── VirtualHost
+│       │       ├── name → String
+│       │       ├── domains → Vec<MatchHost>  # 域名匹配
+│       │       │   ├── "*"                   通配
+│       │       │   ├── "example.com"         精确
+│       │       │   ├── "*.example.com"       后缀
+│       │       │   └── "prefix.*"            前缀
+│       │       ├── request_header_modifier    # 可选
+│       │       ├── response_header_modifier   # 可选
+│       │       ├── retry_policy              # 可选
+│       │       └── routes → Vec<Route>
+│       │           └── Route
+│       │               ├── name → String     # 可选
+│       │               ├── match → RouteMatch # 匹配条件
+│       │               │   ├── path_matcher:  # 选一
+│       │               │   │   ├── prefix: "/api"
+│       │               │   │   ├── exact: "/api/v1"
+│       │               │   │   └── regex: "^/api/.*"
+│       │               │   ├── method_matcher  # 可选
+│       │               │   ├── headers → Vec<HeaderMatcher>
+│       │               │   └── query_parameters # 可选
+│       │               ├── route → RouteAction # 转发到集群
+│       │               │   ├── cluster_specifier  # 集群名/加权集群
+│       │               │   ├── timeout: "15s"
+│       │               │   ├── rewrite           # 路径重写（可选）
+│       │               │   ├── authority_rewrite  # Host 重写（可选）
+│       │               │   ├── retry_policy      # 重试（可选）
+│       │               │   └── hash_policy       # 一致性哈希（可选）
+│       │               ├── direct_response → DirectResponseAction
+│       │               │   ├── status: 200
+│       │               │   └── body: { inline_string: "..." }
+│       │               └── redirect → RedirectAction
+│       │                   ├── response_code
+│       │                   ├── host_redirect
+│       │                   └── scheme_rewrite_specifier
+│       └── ...
+├── access_log → Vec<AccessLog>     # 可选
+├── xff_settings                   # X-Forwarded-For
+├── generate_request_id → bool
+├── tracing → TracingConfig        # 分布式追踪（可选）
+└── ...
+
+Cluster                             # 上游集群
+├── name → String                   # 必填
+├── type → STATIC / STRICT_DNS / EDS / ORIGINAL_DST
+├── connect_timeout → "5s"          # 连接超时
+├── lb_policy → ROUND_ROBIN        # 负载均衡算法
+│   ├── ROUND_ROBIN / LEAST_REQUEST / RANDOM
+│   ├── RING_HASH / MAGLEV
+│   └── override_host              # 自定义策略
+├── load_assignment                # 端点列表
+│   └── endpoints → Vec<LbEndpoint>
+│       └── LbEndpoint
+│           ├── address → "127.0.0.1:8080"
+│           ├── health_status → Healthy / Unhealthy
+│           └── load_balancing_weight → u32
+├── transport_socket → ...         # 上游 TLS / 代理协议（可选）
+├── health_check → HealthCheck     # 健康检查（可选）
+│   ├── protocol → HTTP / TCP / GRPC
+│   ├── timeout / interval / unhealthy_threshold / healthy_threshold
+│   └── HTTP 专属: path, expected_statuses
+├── http_protocol_options          # HTTP 协议选项
+│   ├── codec → HTTP1 / HTTP2
+│   ├── idle_timeout
+│   └── http2_options → { max_concurrent_streams, ... }
+└── ...
+
+Config 加载方式（二选一，不可同时使用）:
+  bootstrap: {...}          # Orion 原生格式（无现有示例）
+  envoy_bootstrap: {...}    # Envoy 兼容格式（推荐，项目内所有示例使用）
+```
+
+### 请求处理流
+
+```
+客户端 → Listener(10000)
+         │ address + filter_chains 匹配
+         ▼
+         FilterChain
+         │ TLS Inspector / Proxy Protocol / TLV
+         ▼
+         HttpConnectionManager
+         │ httpFilters (RBAC → 限流 → ext_proc → Router)
+         ▼
+         VirtualHost
+         │ domains 匹配 ("*" 通配, "example.com" 精确, "*.com" 后缀)
+         ▼
+         Route
+         │ 路径匹配 (prefix / exact / regex)
+         │ 方法匹配 (GET / POST / CONNECT)
+         │ Header 匹配
+         ├──→ direct_response → 直接返回
+         ├──→ redirect → 重定向 302
+         └──→ route → Cluster
+                      │ 负载均衡 (轮询 / 最小请求 / 哈希)
+                      ▼
+                      上游后端 (127.0.0.1:8080)
+```
+
 ## 关键设计决策
 
 - **Clippy 严格模式**：`unwrap_used`/`expect_used` 在工作空间级别被拒绝（测试中允许）。优先使用 `?` 或模式匹配。
